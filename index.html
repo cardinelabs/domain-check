@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bulk SPF and DMARC check for client domains</title>
+<meta name="description" content="Paste up to 50 domains and see which ones have missing or weak SPF, DMARC and MX records. Free, no sign-up, runs in your browser.">
+<style>
+:root{--bg:#f7f8f6;--card:#fff;--ink:#17201b;--soft:#58645d;--line:#d9dfda;--accent:#0b6b4f;--bad:#a3261b;--warn:#845400;--ok:#0b6b4f}
+@media (prefers-color-scheme:dark){:root{--bg:#121714;--card:#1a211d;--ink:#e9efeb;--soft:#a3b0a8;--line:#303a34;--accent:#58c79f;--bad:#ff9487;--warn:#f0bd62;--ok:#58c79f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:40px 16px 64px}h1{font-size:clamp(1.6rem,4vw,2.3rem);line-height:1.15;margin:0 0 12px;text-wrap:balance}
+h2{font-size:1.15rem;margin:36px 0 8px}p{max-width:68ch;margin:0 0 14px}.soft{color:var(--soft);font-size:.94rem}
+label{display:block;font-weight:600;margin:22px 0 6px}textarea{width:100%;min-height:150px;padding:12px;font:15px/1.5 ui-monospace,Consolas,monospace;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;resize:vertical}
+button{font:600 1rem system-ui,sans-serif;padding:10px 18px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:var(--bg);cursor:pointer;margin:12px 8px 0 0}
+button.alt{background:transparent;color:var(--accent)}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#status{min-height:1.6em;margin-top:14px}.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:6px}
+table{border-collapse:collapse;width:100%;min-width:720px;font-size:.94rem}th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}td:first-child{font-weight:600;overflow-wrap:anywhere}
+.bad{color:var(--bad);font-weight:600}.warn{color:var(--warn);font-weight:600}.ok{color:var(--ok)}a{color:var(--accent)}[hidden]{display:none}
+@media print{form,.alt,.noprint{display:none}body{background:#fff}}
+</style>
+</head>
+<body>
+<main>
+<h1>Which of your client domains have broken email records?</h1>
+<p>Paste up to 50 domains. You get one table with SPF, DMARC and mail servers, worst first, and a CSV to send on.</p>
+<p class="soft">No sign-up. The lookups go from your browser straight to Cloudflare's public DNS, so Cloudflare sees the domain names. Cardine Labs does not receive them.</p>
+<form id="f">
+<label for="d">Domains, one per line</label>
+<textarea id="d" spellcheck="false" autocapitalize="off" placeholder="client-one.com&#10;client-two.co.uk"></textarea>
+<button id="go">Check domains</button>
+<button type="button" class="alt" id="csv" hidden>Download CSV</button>
+</form>
+<p id="status" role="status"></p>
+<section id="out" hidden>
+<div class="wrap" tabindex="0" role="region" aria-label="Results"><table><thead><tr><th scope="col">Domain</th><th scope="col">SPF</th><th scope="col">DMARC</th><th scope="col">Mail servers</th><th scope="col">Fix first</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+<h2>What it checks</h2>
+<p><strong>SPF:</strong> missing, more than one record, or an ending that lets anyone send. <strong>DMARC:</strong> missing, more than one record, or monitoring only (<code>p=none</code>). <strong>Mail servers:</strong> whether the domain accepts email at all.</p>
+<p><strong>What it cannot tell you:</strong> whether DKIM signing works, because that needs the selector name your mail provider uses. It also does not count nested SPF lookups. If a lookup gets no answer, the table says so instead of calling the record missing.</p>
+<h2 class="noprint">Checking them again next week</h2>
+<p class="noprint">Records break when someone changes a mail provider or moves the DNS. Our <a href="https://apify.com/cardine-labs/domain-email-dns-audit">Domain &amp; Email DNS Audit</a> runs the longer check on a schedule: DKIM, nested SPF lookups, MTA-STS, domain expiry and TLS certificates. It is a paid tool, made by us.</p>
+<p class="soft">Made by Cardine Labs.</p>
+</main>
+<script>
+const MAX = 50, $ = (id) => document.getElementById(id);
+let results = [];
+
+function clean(raw) {
+  try {
+    const s = raw.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^.*@/, '').split(/[/?#:]/)[0].replace(/\.$/, '');
+    const h = new URL('https://' + s).hostname.replace(/^www\./, '');
+    return h.length <= 253 && h.includes('.') && !/^[\d.]+$/.test(h) && h.split('.').every((l) => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(l)) ? h : null;
+  } catch { return null; }
+}
+
+// Returns the records, [] when the DNS says there are none, or null when there was no usable answer.
+async function dns(name, type) {
+  for (let n = 0; n < 2; n++) {
+    try {
+      const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`, { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j.Status === 3) return Object.assign([], { nx: true });
+      if (j.Status !== 0) continue;
+      const code = { TXT: 16, MX: 15 }[type];
+      return (j.Answer ?? []).filter((a) => a.type === code).map((a) => type === 'TXT' ? (a.data.match(/"((?:[^"\\]|\\.)*)"/g) ?? [a.data]).map((s) => s.replace(/^"|"$/g, '')).join('') : a.data);
+    } catch { /* retry */ }
+  }
+  return null;
+}
+
+const NOANS = { level: 'warn', text: 'No answer, try again' };
+
+function readSpf(txt) {
+  if (!txt) return NOANS;
+  const r = txt.filter((t) => /^v=spf1( |$)/i.test(t));
+  if (!r.length) return { level: 'bad', text: 'Missing', fix: 'Add an SPF record' };
+  if (r.length > 1) return { level: 'bad', text: `${r.length} records, invalid`, fix: 'Merge into one SPF record' };
+  const all = r[0].match(/(?:^|\s)([+?~-]?)all(?=\s|$)/i);
+  if (all) {
+    if (all[1] === '' || all[1] === '+') return { level: 'bad', text: 'Lets anyone send (+all)', fix: 'Replace +all with ~all or -all' };
+    if (all[1] === '?') return { level: 'warn', text: 'Neutral (?all)', fix: 'Replace ?all with ~all or -all' };
+    return { level: 'ok', text: `Set (${all[1]}all)` };
+  }
+  if (/\sredirect=/i.test(r[0])) return { level: 'ok', text: 'Set (redirect)' };
+  return { level: 'warn', text: 'No "all" at the end', fix: 'End the SPF record with ~all or -all' };
+}
+
+function readDmarc(own, parent) {
+  if (!own) return NOANS;
+  const pick = (t) => t.filter((x) => /^v=DMARC1\s*(;|$)/i.test(x));
+  let r = pick(own), from = '';
+  if (!r.length && parent) {
+    if (!parent.txt) return NOANS;
+    r = pick(parent.txt); from = r.length ? `, from ${parent.name}` : '';
+  }
+  if (!r.length) return { level: 'bad', text: 'Missing', fix: 'Add a DMARC record, starting with p=none' };
+  if (r.length > 1) return { level: 'bad', text: `${r.length} records, ignored`, fix: 'Keep only one DMARC record' };
+  const tag = (n) => r[0].match(new RegExp(`(?:^|;)\\s*${n}\\s*=\\s*([a-z]+)`, 'i'))?.[1].toLowerCase();
+  const p = (from && tag('sp')) || tag('p');
+  if (p === 'reject' || p === 'quarantine') return { level: 'ok', text: `p=${p}${from}` };
+  if (p === 'none') return { level: 'warn', text: `Monitoring only (p=none)${from}`, fix: 'Read the DMARC reports, then move to quarantine' };
+  return { level: 'bad', text: 'No valid policy', fix: 'Set p=none, quarantine or reject' };
+}
+
+function readMx(mx) {
+  if (!mx) return NOANS;
+  if (!mx.length) return { level: 'warn', text: 'None: receives no email' };
+  if (mx.length === 1 && /^0\s+\.$/.test(mx[0].trim())) return { level: 'ok', text: 'Set to receive no email' };
+  return { level: 'ok', text: `${mx.length} found` };
+}
+
+async function check(domain) {
+  const labels = domain.split('.');
+  const [txt, own, mx] = await Promise.all([dns(domain, 'TXT'), dns('_dmarc.' + domain, 'TXT'), dns(domain, 'MX')]);
+  if (txt?.nx && mx?.nx) return { domain, spf: { level: 'bad', text: '-' }, dmarc: { level: 'bad', text: '-' }, mx: { level: 'bad', text: '-' }, fix: 'This domain does not exist in DNS', rank: 0 };
+  // A subdomain can inherit the policy of a parent. Walk up to the last two labels.
+  let parent = null;
+  if (own && !own.some((x) => /^v=DMARC1/i.test(x))) for (let i = 1; i <= labels.length - 2; i++) {
+    const name = labels.slice(i).join('.');
+    parent = { name, txt: await dns('_dmarc.' + name, 'TXT') };
+    if (!parent.txt || parent.txt.some((x) => /^v=DMARC1/i.test(x))) break;
+  }
+  const spf = readSpf(txt), dmarc = readDmarc(own, parent), m = readMx(mx), all = [spf, dmarc, m];
+  const first = [spf, dmarc].find((x) => x.level === 'bad' && x.fix) ?? [spf, dmarc].find((x) => x.fix);
+  const score = { bad: 10, warn: 1, ok: 0 };
+  return { domain, spf, dmarc, mx: m, fix: first?.fix ?? (all.includes(NOANS) ? 'Check again' : 'Nothing urgent'), rank: 100 - all.reduce((s, x) => s + score[x.level], 0) };
+}
+
+function render() {
+  const cell = (tr, text, cls) => { const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
+  $('rows').replaceChildren(...results.map((r) => {
+    const tr = document.createElement('tr');
+    cell(tr, r.domain); for (const k of ['spf', 'dmarc', 'mx']) cell(tr, r[k].text, r[k].level); cell(tr, r.fix);
+    return tr;
+  }));
+  $('out').hidden = $('csv').hidden = !results.length;
+}
+
+$('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const raw = $('d').value.split(/[\s,;]+/).filter(Boolean);
+  const ok = [...new Set(raw.map(clean).filter(Boolean))], bad = raw.filter((x) => !clean(x)), list = ok.slice(0, MAX);
+  results = []; render();
+  if (!list.length) { $('status').textContent = 'Add at least one domain, for example client-one.com.'; $('d').focus(); return; }
+  $('go').disabled = true;
+  let next = 0; const got = [];
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    while (next < list.length) { const d = list[next++]; got.push(await check(d)); $('status').textContent = `Checked ${got.length} of ${list.length}`; }
+  }));
+  results = got.sort((a, b) => a.rank - b.rank || a.domain.localeCompare(b.domain)); render();
+  const need = results.filter((r) => [r.spf, r.dmarc].some((x) => x.level === 'bad')).length;
+  $('status').textContent = [`${need} of ${list.length} need a fix.`, ok.length > MAX && `Only the first ${MAX} of ${ok.length} were checked.`, bad.length && `Skipped, not a domain: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? '…' : ''}`].filter(Boolean).join(' ');
+  $('go').disabled = false;
+});
+
+$('csv').addEventListener('click', () => {
+  const q = (s) => `"${String(s).replace(/"/g, '""').replace(/^[=+@-]/, "'$&")}"`;
+  const body = [['Domain', 'SPF', 'DMARC', 'Mail servers', 'Fix first'], ...results.map((r) => [r.domain, r.spf.text, r.dmarc.text, r.mx.text, r.fix])].map((l) => l.map(q).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + body], { type: 'text/csv' })); a.download = 'domain-check.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+</script>
+</body>
+</html>
