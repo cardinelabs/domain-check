@@ -42,6 +42,8 @@ table{border-collapse:collapse;width:100%;min-width:720px;font-size:.94rem}th,td
 <p><strong>Trusted names that do not exist:</strong> if a record still includes a domain that nobody owns, whoever registers it can send mail as you.</p>
 <p><strong>DMARC:</strong> missing, more than one record, monitoring only (<code>p=none</code>), or still using <code>pct</code>, a tag that <a href="https://www.rfc-editor.org/rfc/rfc9989">the standard removed in May 2026</a>. <strong>Mail servers:</strong> whether the domain accepts email at all.</p>
 <p><strong>What it cannot tell you:</strong> whether DKIM signing works, because that needs the selector name your mail provider uses. SPF terms with macros depend on each message, so they are counted but not followed. If a lookup gets no answer, the table says so instead of calling the record missing.</p>
+<h2 class="noprint">How many are broken?</h2>
+<p class="noprint">We read 50,000 popular domains the same way. <a href="broken-spf-records/">1,492 of the 36,580 with SPF have a record that stops before the end</a>. The most common cause is too many lookups.</p>
 <h2 class="noprint">Checking them again next week</h2>
 <p class="noprint">Records break when someone adds one more sender, changes a mail provider or moves the DNS. Our <a href="https://apify.com/cardine-labs/domain-email-dns-audit">Domain &amp; Email DNS Audit</a> runs the longer check on a schedule, DKIM, name servers, MTA-STS, domain expiry and TLS certificates included, and says what changed since the last one. It is a paid tool, made by us.</p>
 <p class="soft">Made by Cardine Labs.</p>
