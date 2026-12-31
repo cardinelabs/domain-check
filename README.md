@@ -6,7 +6,7 @@ Paste up to 50 domains and see which ones have missing or broken SPF, DMARC and 
 
 SPF is read in the order a mail server reads it. When a record breaks halfway, the page says where, why, and which senders after that point no longer count. DMARC follows the standard of May 2026 (RFC 9989).
 
-We compared the reading with [pyspf](https://pypi.org/project/pyspf/) on 2,613 real records. Of the 1,476 breaks the page calls certain, pyspf confirmed 1,473. One record had been repaired between the two readings, two domains publish the same record twice. When a record depends on who sends the message, the page says so.
+We compared the reading with [pyspf](https://pypi.org/project/pyspf/) on 2,613 real records. Of the 1,476 breaks the page calls certain, pyspf confirmed 1,473. Two of the other domains publish the same record twice, and some DNS services drop the copy. The third has name servers that disagree with each other. When a record depends on who sends the message, the page says so.
 
 The lookups go from your browser straight to Cloudflare's public DNS. Cardine Labs does not receive the domain names.
 
