@@ -23,7 +23,7 @@ table{border-collapse:collapse;width:100%;min-width:720px;font-size:.94rem}th,td
 <body>
 <main>
 <h1>Which of your client domains have broken email records?</h1>
-<p>Paste up to 50 domains. The SPF record of each one is read the way a mail server reads it, term by term, until it breaks. You get one table, worst first, and a list of the senders that no longer pass.</p>
+<p>Paste up to 50 domains. The SPF record of each one is read the way a mail server reads it, term by term, until it breaks. You get one table, worst first, and the terms it never gets to read.</p>
 <p class="soft">No sign-up. The lookups go from your browser straight to Cloudflare's public DNS, so Cloudflare sees the domain names. Cardine Labs does not receive them.</p>
 <form id="f">
 <label for="d">Domains, one per line</label>
@@ -38,12 +38,12 @@ table{border-collapse:collapse;width:100%;min-width:720px;font-size:.94rem}th,td
 <div class="wrap" tabindex="0" role="region" aria-label="Results"><table><thead><tr><th scope="col">Domain</th><th scope="col">SPF</th><th scope="col">DMARC</th><th scope="col">Mail servers</th><th scope="col">Fix first</th></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
 <h2>What it checks</h2>
-<p><strong>SPF:</strong> missing, more than one record, a typing error, an ending that lets anyone send, more than 10 DNS lookups, or an include that no longer has a record. When it breaks, receivers still accept the senders listed before the break. The ones after it stop passing.</p>
+<p><strong>SPF:</strong> missing, more than one record, a typing error, an ending that lets anyone send, more than 10 DNS lookups, or an include that no longer has a record. When it breaks, receivers still accept the senders listed before the break. The rest is never read.</p>
 <p><strong>Trusted names that do not exist:</strong> if a record still includes a domain that nobody owns, whoever registers it can send mail as you.</p>
 <p><strong>DMARC:</strong> missing, more than one record, monitoring only (<code>p=none</code>), or still using <code>pct</code>, a tag that <a href="https://www.rfc-editor.org/rfc/rfc9989">the standard removed in May 2026</a>. <strong>Mail servers:</strong> whether the domain accepts email at all.</p>
 <p><strong>What it cannot tell you:</strong> whether DKIM signing works, because that needs the selector name your mail provider uses. SPF terms with macros depend on each message, so they are counted but not followed. If a lookup gets no answer, the table says so instead of calling the record missing.</p>
 <h2 class="noprint">Checking them again next week</h2>
-<p class="noprint">Records break when someone adds one more sender, changes a mail provider or moves the DNS. Our <a href="https://apify.com/cardine-labs/domain-email-dns-audit">Domain &amp; Email DNS Audit</a> runs the longer check on a schedule and reports only what changed: DKIM, name servers, MTA-STS, domain expiry and TLS certificates too. It is a paid tool, made by us.</p>
+<p class="noprint">Records break when someone adds one more sender, changes a mail provider or moves the DNS. Our <a href="https://apify.com/cardine-labs/domain-email-dns-audit">Domain &amp; Email DNS Audit</a> runs the longer check on a schedule, DKIM, name servers, MTA-STS, domain expiry and TLS certificates included, and says what changed since the last one. It is a paid tool, made by us.</p>
 <p class="soft">Made by Cardine Labs.</p>
 </main>
 <script>
@@ -53,7 +53,7 @@ const memo = new Map();
 
 function clean(raw) {
   try {
-    const s = raw.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^.*@/, '').split(/[/?#:]/)[0].replace(/\.$/, '');
+    const s = raw.trim().replace(/^[a-z][a-z0-9+.-]*:\/\/|^mailto:/i, '').split(/[/?#]/)[0].replace(/^.*@/, '').split(':')[0].replace(/\.$/, '');
     const h = new URL('https://' + s).hostname.replace(/^www\./, '');
     return h.length <= 253 && h.includes('.') && !/^[\d.]+$/.test(h) && h.split('.').every((l) => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(l)) ? h : null;
   } catch { return null; }
@@ -75,7 +75,7 @@ async function ask(name, type) {
       if (j.Status === 3) return Object.assign([], { nx: true });
       if (j.Status !== 0) continue;
       const code = { TXT: 16, MX: 15, A: 1, AAAA: 28, SOA: 6 }[type];
-      return (j.Answer ?? []).filter((a) => a.type === code).map((a) => type === 'TXT' ? (a.data.match(/"((?:[^"\\]|\\.)*)"/g) ?? [a.data]).map((s) => s.replace(/^"|"$/g, '')).join('') : a.data);
+      return (j.Answer ?? []).filter((a) => a.type === code).map((a) => type === 'TXT' ? (a.data.match(/"((?:[^"\\]|\\.)*)"/g) ?? [a.data]).map((s) => s.replace(/^"|"$/g, '').replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(Number(n)))).join('') : a.data);
     } catch { /* retry */ }
   }
   return null;
@@ -102,12 +102,33 @@ function spfWordError(word ) {
   const m = word.match(/^[+\-~?]?([a-z0-9]+)(?:([:/])(.*))?$/i);
   const name = m?.[1].toLowerCase() ?? '', value = m?.[2] === ':' ? m[3] : null;
   if (!m || !['all', 'include', 'a', 'mx', 'ptr', 'ip4', 'ip6', 'exists'].includes(name)) return `"${word}" is not an SPF term`;
+  if (/[^\x21-\x7e]/.test(word)) return `"${word}" contains a character that is not allowed`;
+  if (/%/.test(word.replace(/%(?:[%_-]|\{[slodiphv](?:[1-9]\d*)?r?[.\-+,/_=]*\})/gi, ''))) return `"${word}" has a macro that does not exist`;
   if (name === 'all') return m[2] ? `"${word}" is not valid: "all" takes no value` : null;
   if (name === 'include' || name === 'exists') return value ? null : `"${word}" has no name after it`;
   if (name === 'ip4') return value && V4.test(value) ? null : `"${word}" is not a valid IPv4 address or range`;
   if (name === 'ip6') return value && validV6(value) ? null : `"${word}" is not a valid IPv6 address or range`;
-  return m[2] === ':' && !value ? `"${word}" has no name after it` : null;
+  if (m[2] === ':' && !value) return `"${word}" has no name after it`;
+  const size = (m[2] ? m[2] + m[3] : '').match(/\/.*$/)?.[0];
+  return size && (name === 'ptr' || !/^(?:\/(?:3[0-2]|[12]?\d))?(?:\/\/(?:12[0-8]|1[01]\d|[1-9]?\d))?$/.test(size)) ? `"${word}" has an invalid range` : null;
 }
+/** An IPv4 or IPv6 range as [family, first bits]; null when the word is not one. */
+function range(word ) {
+  const m = word.match(/^\+?ip([46]):([^/]+)(?:\/(\d+))?$/i); if (!m) return null;
+  const v6 = m[1] === '6'; let bits = '';
+  if (!v6) bits = m[2].split('.').map((n) => Number(n).toString(2).padStart(8, '0')).join('');
+  else {
+    let ip = ''; try { ip = new URL(`http://[${m[2]}]/`).hostname.slice(1, -1); } catch { return null; }
+    const [a, b] = ip.split('::').map((s) => (s ? s.split(':') : []));
+    const all = b ? [...a, ...Array(8 - a.length - b.length).fill('0'), ...b] : a;
+    bits = all.map((h) => parseInt(h, 16).toString(2).padStart(16, '0')).join('');
+  }
+  return { v6, bits: bits.slice(0, m[3] === undefined ? undefined : Number(m[3])) };
+}
+const covers = (wide , word ) => {
+  if (wide.toLowerCase() === word.toLowerCase()) return true;
+  const a = range(wide), b = range(word); return Boolean(a && b && a.v6 === b.v6 && b.bits.startsWith(a.bits));
+};
 /** Senders that are in the record and that no receiver reads: "include=x" is a legal word that means nothing, and nothing after "all" counts. */
 function spfIgnored(record ) {
   const words = spfWords(record), all = words.findIndex((w) => /^[+\-~?]?all$/i.test(w));
@@ -129,16 +150,17 @@ function readable(record ) {
   return out;
 }
 async function readSpf(domain , record , ask ) {
-  const res = { result: null, openBy: null, lookups: 0, stop: null, includes: [], empty: [], missing: [], unread: [], voids: 0 };
+  const res = { result: null, openBy: null, openTerm: null, lookups: 0, stop: null, includes: [], empty: [], missing: [], unread: [], voids: 0 };
   const own = readable(record), done = new Map ();
   const clean = (n ) => n.toLowerCase().replace(/\.$/, '');
-  const depends = new Set ();
+  const depends = new Set (), passed = []; // senders already let in when the reading stops
+  let trusted = true; // false inside a term with a minus sign
   let top = 0; // index of the term of the domain's own record being read
   const stop = (reason , cause ) => {
     if (res.stop) return;
     const whole = reason === 'syntax' && !via.length;
     const sends = (t ) => t.kind !== 'all' && !spfWordError(t.word);
-    res.stop = { reason, cause, at: whole ? record : own[top].word, works: whole ? [] : own.slice(0, top).filter(sends).map((t) => t.word), cutOff: own.slice(whole ? 0 : top + 1).filter(sends).map((t) => t.word), unless: whole ? [] : [...depends] };
+    res.stop = { reason, cause, at: whole ? record : own[top].word, works: whole ? [] : own.slice(0, top).filter(sends).map((t) => t.word), cutOff: own.slice(whole ? 0 : top + 1).filter((t) => sends(t) && t.sign === '+' && (whole || !passed.some((p) => covers(p, t.word)))).map((t) => t.word), unless: whole ? [] : [...depends] };
   };
   const via = [];
   const isVoid = (name ) => { if (++res.voids > VOID_LIMIT) stop('void', name); };
@@ -151,15 +173,18 @@ async function readSpf(domain , record , ask ) {
     for (let i = 0; i < terms.length; i++) {
       const t = terms[i]; if (!via.length) top = i;
       if (t.kind === 'all') return t.sign;
+      const live = trusted && t.sign === '+' && !res.stop;
+      if (live) { if (!via.length || t.kind.startsWith('ip')) passed.push(t.word); if (/^ip[46]$/.test(t.kind) && /\/0+$/.test(t.word)) res.openTerm ??= via.length ? own[top].word : t.word; }
       if (!['include', 'a', 'mx', 'ptr', 'exists', 'redirect'].includes(t.kind)) continue;
       if (++res.lookups > LIMIT) stop('limit', t.word);
       if (res.lookups > 100) return null;
-      const target = clean(t.target), from = path[path.length - 1];
+      const from = path[path.length - 1], target = clean(t.target.replace(/%\{d\}/gi, from));
       if (target.includes('%')) { depends.add(own[top].word); continue; } // depends on the message, cannot be read in advance
-      if (t.kind === 'a' || t.kind === 'mx') {
+      if (t.kind === 'a' || t.kind === 'mx' || t.kind === 'exists') {
         const h = ask.host ? await ask.host(t.kind, target || from) : 'found';
         if (h === null) res.unread.push(target || from);
-        if (h === 'nx' && target) res.missing.push({ name: target, term: t.word, via: from });
+        if (h === 'nx' && target) res.missing.push({ name: target, term: t.word, via: from, trusted: live });
+        if (h === 'found' && t.kind === 'exists' && ask.host && live) res.openTerm ??= via.length ? own[top].word : t.word; // a fixed name with an address matches everybody
         if (h === 'nx' || h === 'empty') isVoid(target || from);
         continue;
       }
@@ -172,12 +197,13 @@ async function readSpf(domain , record , ask ) {
       if (!a) { res.unread.push(target); continue; }
       const spf = a.txt.filter(isSpfRecord);
       if (!spf.length) {
-        if (a.nx) res.missing.push({ name: target, term: t.word, via: from });
+        if (a.nx) res.missing.push({ name: target, term: t.word, via: from, trusted: live });
         res.empty.push({ name: target, via: from }); if (!a.txt.length) res.voids++;
         stop('no_record', target); continue;
       }
       if (spf.length > 1) { stop('several_records', target); continue; }
-      via.push(t.word); const inner = await walk(spf[0], [...path, target]); via.pop();
+      const was = trusted; trusted &&= t.sign === '+';
+      via.push(t.word); const inner = await walk(spf[0], [...path, target]); via.pop(); trusted = was;
       if (t.kind === 'redirect') { if (inner === '+' && !via.length) res.openBy = t.word; return inner; }
       if (inner === '+') { if (!via.length && t.sign === '+') res.openBy = t.word; return t.sign; } // it matches every server: nobody reads further
     }
@@ -188,12 +214,31 @@ async function readSpf(domain , record , ask ) {
   if (res.stop || res.result !== '+') res.openBy = null;
   return res;
 }
-const SECOND_LEVEL = /^(?:co|com|net|org|or|ne|gen|nom|ltd|plc|me|web|firm|ind|info|biz)\.[a-z]{2}$/;
+/** Under which country codes these words are an ending where anyone can register a name ("co.uk", not "web.fr"). Public Suffix List, 2026-12-23. */
+const ENDINGS = {
+  co: 'aeagamaoatazbbbdbibjbwbzciclcmcrdmggglgyhuidiliminioiritjejpkekrlclsmamemgmumwmznaninzompnrsrwssstszthtjtmtttzugukusuzvevizazmzw',
+  com: 'acafagaialamarauawazbabbbdbhbibjbmbnbobrbsbtbybzcicmcncocucvcwcydmdodzeceeegesetfjfmfrgeghgiglgngpgrgtgugyhkhnhrhtiminioiqjokgkhkikmkpkwkykzlalblclklrlvlymgmkmlmomsmtmumvmwmxmynanfngninrompapepfphpkplprpsptpyqarerosasbscsdsgshslsnsossstsvsytjtmtntotrtttwuauguyuzvcvevivnvuwsyezm',
+  net: 'acaeafagaialamarauazbabbbdbhbjbmbnbobrbsbtbwbzcicmcncocucvcwcydmdodzecegetfjfmgeggghglgngpgrgtgugyhkhnhtidiliminioiqirjejokgkhkiknkwkykzlalblclklrlslvlymamemkmlmomsmtmumvmwmxmymznanfngninrnzompapephpkplpnprpsptpyqarwsasbscsdsgshslsossstsythtjtmtntotrtttwuaukuyuzvcvevivnvuwsyezazm',
+  org: 'acaeafagaialamaoarauazbabbbdbhbibjbmbnbobrbsbtbwbzcicncocucvcwcydmdodzeceeegesetfjfmgeggghgiglgngpgrgtgugyhkhnhthuiliminioiqirjejokgkhkikmknkpkwkykzlalblclklrlslvlymamemgmkmlmnmomsmtmumvmwmxmymznangninrnzompapepfphpkplpnprpsptpyqarorsrwsasbscsdsesgshskslsnsossstsvsysztjtmtntotrtttwuaugukuyuzvcvevivnvuwsyezazmzw',
+  or: 'atbicicriditjpkekrmuthtzugus',
+  ne: 'jpkekrtzugus',
+  gen: 'innztr',
+  nom: 'agcoesfriokmmgncnipapeplrotmveza',
+  ltd: 'cygilkuk',
+  plc: 'lyuk',
+  me: 'bweginitkekrsosstzukus',
+  web: 'bodoguidlknfnipktjtrveza',
+  firm: 'htinnfrove',
+  ind: 'brgtinkwtn',
+  info: 'azbbbdbjboecegetfjguhthuinkekilalsmlmvnfninrplprrosdtntrtttzvevnzm',
+  biz: 'azbbcyetfjghidinkilsmvmwmyninrpkplprsstjtrttvnzm',
+};
+const secondLevel = (word , cc ) => { const l = Object.hasOwn(ENDINGS, word) ? ENDINGS[word] : ''; for (let i = 0; i < l.length; i += 2) if (l.slice(i, i + 2) === cc) return true; return false; };
 /** Names nobody can simply buy: governments, schools, private networks. */
 const CLOSED = /(?:^|\.)(?:(?:gov|gob|gouv|govt|go|mil|edu|ac|sch|k12)\.[a-z]{2}|gov|mil|edu|int|arpa|local|localdomain|internal|intranet|lan|home|corp|private|test|example|invalid|onion)$/;
 /** The part of a name that somebody could register, or null when nobody could (an IP address, an underscore, a closed ending). */
 function registrable(name ) {
-  const labels = name.split('.'), size = SECOND_LEVEL.test(labels.slice(-2).join('.')) ? 3 : 2;
+  const labels = name.split('.'), size = labels.length > 1 && secondLevel(labels[labels.length - 2], labels[labels.length - 1]) ? 3 : 2;
   if (labels.length < size || CLOSED.test(name)) return null;
   const domain = labels.slice(-size).join('.');
   return domain.split('.').every((l) => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(l)) && /\.(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(domain) ? domain : null;
@@ -210,13 +255,13 @@ function spfStopText(r ) {
     loop: `${s.cause} includes itself`,
     void: `more than ${VOID_LIMIT} names in it return nothing`,
   }[s.reason];
-  return `Receivers stop reading the SPF record at ${s.at}, because ${why}.${s.cutOff.length ? ` Senders listed after it no longer pass: ${s.cutOff.slice(0, 5).join(', ')}${s.cutOff.length > 5 ? ` and ${s.cutOff.length - 5} more` : ''}.` : ''}${s.unless.length ? ` Part of the mail may be decided earlier, by terms that depend on each message (${s.unless.slice(0, 3).join(', ')}).` : ''}`;
+  return `Receivers stop reading the SPF record at ${s.at}, because ${why}.${s.cutOff.length ? ` They never read ${s.cutOff.slice(0, 5).join(', ')}${s.cutOff.length > 5 ? ` and ${s.cutOff.length - 5} more` : ''}: a sender that only those terms allow no longer passes.` : ''}${s.unless.length ? ` Part of the mail may be decided earlier, by terms that depend on each message (${s.unless.slice(0, 3).join(', ')}).` : ''}`;
 }
 // END spf reader
 
 const lookups = {
   txt: async (n) => { const a = await dns(n, 'TXT'); return a && { txt: [...a], nx: Boolean(a.nx) }; },
-  host: async (kind, n) => { const a = await dns(n, kind === 'mx' ? 'MX' : 'A'); if (!a) return null; if (a.length) return 'found'; if (a.nx) return 'nx'; if (kind === 'mx') return 'empty'; const b = await dns(n, 'AAAA'); return b && (b.length ? 'found' : 'empty'); },
+  host: async (kind, n) => { const a = await dns(n, kind === 'mx' ? 'MX' : 'A'); if (!a) return null; if (a.length) return 'found'; if (a.nx) return 'nx'; if (kind !== 'a') return 'empty'; const b = await dns(n, 'AAAA'); return b && (b.length ? 'found' : 'empty'); },
 };
 const few = (list) => list.slice(0, 4).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : '');
 
@@ -225,22 +270,25 @@ async function goneDomains(reading) {
   const out = [];
   for (const m of reading.missing) {
     const d = registrable(m.name); if (!d || out.includes(d)) continue;
-    if ((await dns(d, 'SOA'))?.nx && !(await dns(d.slice(d.lastIndexOf('.') + 1), 'SOA'))?.nx) out.push(d);
+    if (m.trusted && (await dns(d, 'SOA'))?.nx && !(await dns(d.slice(d.lastIndexOf('.') + 1), 'SOA'))?.nx) out.push(d);
   }
   return out;
 }
 
-function spfVerdict(reading, gone) {
+function spfVerdict(record, reading, gone) {
   if (gone.length) return { level: 'bad', text: `Trusts ${gone[0]}, which does not exist`, fix: `Remove ${gone[0]} from the SPF record now. If nobody owns it, whoever registers it can send mail as this domain`, note: spfStopText(reading) };
   if (reading.openBy) return { level: 'bad', text: `Lets anyone send, through ${reading.openBy}`, fix: `Remove ${reading.openBy}: it leads to a record that ends with +all` };
+  if (reading.openTerm) return { level: 'bad', text: `Lets anyone send, through ${reading.openTerm}`, fix: `Remove ${reading.openTerm}, or replace it with the addresses that really send` };
   const s = reading.stop;
   if (s) {
-    const why = { syntax: 'Invalid', limit: `${reading.lookups} lookups, the limit is 10`, no_record: `${s.cause} has no SPF record`, several_records: `${s.cause} has two SPF records`, loop: 'Includes itself', void: 'Too many empty names' }[s.reason];
+    const why = { syntax: 'Invalid', limit: `${reading.lookups} lookups, the limit is 10`, no_record: `${s.cause} has no SPF record`, several_records: `${s.cause} has more than one SPF record`, loop: 'Includes itself', void: 'Too many empty names' }[s.reason];
     const whole = s.reason === 'syntax' && !s.works.length && s.at.toLowerCase().startsWith('v=spf1');
-    return { level: s.unless.length ? 'warn' : 'bad', text: why, fix: whole ? `Correct the SPF record: ${s.cause}. Until then no sender passes` : `SPF stops at ${s.at}.${s.cutOff.length ? ` These senders no longer pass: ${few(s.cutOff)}` : s.reason === 'limit' ? ' Remove senders you no longer use' : ' Remove or correct it'}`, note: spfStopText(reading) };
+    return { level: s.unless.length ? 'warn' : 'bad', text: why, fix: whole ? `Correct the SPF record: ${s.cause}. Until then no sender passes` : `SPF stops at ${s.at}.${s.cutOff.length ? ` Receivers never read ${few(s.cutOff)}` : s.reason === 'limit' ? ' Remove senders you no longer use' : ' Remove or correct it'}${s.unless.length ? '. Part of the mail may pass before it: it depends on terms with macros' : ''}`, note: spfStopText(reading) };
   }
   if (reading.unread.length) return { level: 'warn', text: `Not read to the end: no answer for ${reading.unread[0]}`, fix: 'Check again' };
   if (reading.lookups >= 9) return { level: 'warn', text: `${reading.lookups} of 10 lookups used`, fix: 'Remove an SPF sender before adding the next one' };
+  const lost = spfIgnored(record);
+  if (lost.length) return { level: 'warn', text: `Receivers ignore ${few(lost)}`, fix: lost.some((w) => w.includes('=')) ? 'Write senders with ":", not "="' : 'Move it before "all", or remove it' };
   return null;
 }
 
@@ -259,9 +307,10 @@ function spfText(txt) {
   return { level: 'warn', text: 'No "all" at the end', fix: 'End the SPF record with ~all or -all' };
 }
 
+const isDmarc = (t) => /^v[ \t]*=[ \t]*DMARC1[ \t]*(;|$)/.test(t);
 function readDmarc(own, parent) {
   if (!own) return NOANS;
-  const pick = (t) => t.filter((x) => /^v=DMARC1\s*(;|$)/i.test(x));
+  const pick = (t) => t.filter(isDmarc);
   let r = pick(own), from = '';
   if (!r.length && parent) {
     if (!parent.txt) return NOANS;
@@ -269,17 +318,18 @@ function readDmarc(own, parent) {
   }
   if (!r.length) return { level: 'bad', text: 'Missing', fix: 'Add a DMARC record, starting with p=none' };
   if (r.length > 1) return { level: 'bad', text: `${r.length} records, ignored`, fix: 'Keep only one DMARC record' };
-  const tag = (n) => r[0].match(new RegExp(`(?:^|;)\\s*${n}\\s*=\\s*([a-z]+)`, 'i'))?.[1].toLowerCase();
+  const tag = (n) => r[0].match(new RegExp(`(?:^|;)\\s*${n}\\s*=\\s*([^;\\s]*)`, 'i'))?.[1].toLowerCase();
+  const known = (v) => ['none', 'quarantine', 'reject'].includes(v), wrong = ['p', 'sp', 'np'].find((n) => (n === 'p' || tag(n) !== undefined) && !known(tag(n)));
+  if (wrong) return { level: 'bad', text: `The ${wrong}= tag is ${tag(wrong) ? 'not valid' : 'missing'}${from}`, fix: `Set ${wrong}=none, quarantine or reject: receivers do not use the rest` };
   const p = (from && tag('sp')) || tag('p');
   // RFC 9989 (May 2026) removed "pct" and added the test mode "t=y".
   const pct = r[0].match(/(?:^|;)\s*pct\s*=\s*(\d+)/i)?.[1];
   if (p === 'reject' || p === 'quarantine') {
-    if (pct !== undefined && Number(pct) < 100) return { level: 'warn', text: `p=${p}, pct=${pct}${from}`, fix: `Remove pct: the 2026 DMARC standard dropped it, so p=${p} may already apply to all failing mail` };
+    if (pct !== undefined && Number(pct) < 100) return { level: 'warn', text: `p=${p}, pct=${pct}${tag('t') === 'y' ? ', test mode (t=y)' : ''}${from}`, fix: tag('t') === 'y' ? 'Remove pct: the 2026 DMARC standard dropped it. t=y now says that you are testing' : `Remove pct: the 2026 DMARC standard dropped it, so p=${p} may already apply to all failing mail` };
     if (tag('t') === 'y') return { level: 'warn', text: `p=${p} in test mode (t=y)${from}`, fix: 'Remove t=y when the DMARC reports show that your own mail passes' };
     return { level: 'ok', text: `p=${p}${from}` };
   }
-  if (p === 'none') return { level: 'warn', text: `Monitoring only (p=none)${from}`, fix: 'Read the DMARC reports, then move to quarantine' };
-  return { level: 'bad', text: 'No valid policy', fix: 'Set p=none, quarantine or reject' };
+  return { level: 'warn', text: `Monitoring only (p=none)${from}`, fix: 'Read the DMARC reports, then move to quarantine' };
 }
 
 function readMx(mx) {
@@ -294,17 +344,19 @@ async function check(domain) {
   const [txt, own, mx] = await Promise.all([dns(domain, 'TXT'), dns('_dmarc.' + domain, 'TXT'), dns(domain, 'MX')]);
   if (txt?.nx && mx?.nx) return { domain, spf: { level: 'bad', text: '-' }, dmarc: { level: 'bad', text: '-' }, mx: { level: 'bad', text: '-' }, fix: 'This domain does not exist in DNS', rank: 0 };
   // A subdomain can inherit the policy of a parent. Walk up to the last two labels.
+  // The record nearest to the top counts, unless one of them says psd=n (RFC 9989, 4.10).
   let parent = null;
-  if (own && !own.some((x) => /^v=DMARC1/i.test(x))) for (let i = 1; i <= labels.length - 2; i++) {
-    const name = labels.slice(i).join('.');
-    parent = { name, txt: await dns('_dmarc.' + name, 'TXT') };
-    if (!parent.txt || parent.txt.some((x) => /^v=DMARC1/i.test(x))) break;
+  if (own && own.filter(isDmarc).length !== 1) for (let i = Math.max(1, labels.length - 7); i <= labels.length - 2; i++) {
+    const name = labels.slice(i).join('.'), txt = await dns('_dmarc.' + name, 'TXT');
+    if (!txt) { parent = { name, txt: null }; break; }
+    const mine = txt.filter(isDmarc); if (mine.length === 1) parent = { name, txt: mine };
+    if (mine.length === 1 && /;\s*psd\s*=\s*n/i.test(mine[0])) break;
   }
   let spf = spfText(txt);
   const own1 = txt?.filter((t) => /^v=spf1( |$)/i.test(t)) ?? [];
   if (own1.length === 1) {
-    const reading = await readSpf(domain, own1[0], lookups), v = spfVerdict(reading, await goneDomains(reading));
-    if (v && (v.level === 'bad' || spf.level === 'ok') && !/^Lets anyone/.test(spf.text)) spf = v;
+    const reading = await readSpf(domain, own1[0], lookups), v = spfVerdict(own1[0], reading, await goneDomains(reading));
+    if (v && (v.level === 'bad' || spf.level === 'ok' || reading.unread.length) && (v.text === 'Invalid' || !/^Lets anyone/.test(spf.text))) spf = v;
     spf.lookups = reading.lookups; spf.cutOff = reading.stop?.cutOff ?? [];
   }
   const dmarc = readDmarc(own, parent), m = readMx(mx), all = [spf, dmarc, m];
@@ -327,7 +379,7 @@ $('f').addEventListener('submit', async (e) => {
   e.preventDefault();
   const raw = $('d').value.split(/[\s,;]+/).filter(Boolean);
   const ok = [...new Set(raw.map(clean).filter(Boolean))], bad = raw.filter((x) => !clean(x)), list = ok.slice(0, MAX);
-  results = []; render();
+  results = []; render(); memo.clear(); // a record corrected a minute ago has to show
   if (!list.length) { $('status').textContent = 'Add at least one domain, for example client-one.com.'; $('d').focus(); return; }
   $('go').disabled = true;
   let next = 0; const got = [];
@@ -336,7 +388,8 @@ $('f').addEventListener('submit', async (e) => {
   }));
   results = got.sort((a, b) => a.rank - b.rank || a.domain.localeCompare(b.domain)); render();
   const need = results.filter((r) => [r.spf, r.dmarc].some((x) => x.level === 'bad')).length;
-  $('status').textContent = [`${need} of ${list.length} need a fix.`, ok.length > MAX && `Only the first ${MAX} of ${ok.length} were checked.`, bad.length && `Skipped, not a domain: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? '…' : ''}`].filter(Boolean).join(' ');
+  const blind = results.filter((r) => [r.spf, r.dmarc, r.mx].includes(NOANS)).length;
+  $('status').textContent = [`${need} of ${list.length} need a fix.`, blind && `${blind} got no answer for at least one record: check ${blind === 1 ? 'it' : 'them'} again.`, ok.length > MAX && `Only the first ${MAX} of ${ok.length} were checked.`, bad.length && `Skipped, not a domain: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? '…' : ''}`].filter(Boolean).join(' ');
   $('go').disabled = false;
 });
 
@@ -349,10 +402,12 @@ $('csv').addEventListener('click', () => {
 const said = (id, text) => { const b = $(id), old = b.textContent; b.textContent = text; setTimeout(() => { b.textContent = old; }, 1800); };
 const page = () => location.href.split('#')[0];
 const asText = () => results.map((r) => [r.domain, `  SPF: ${r.spf.note ?? r.spf.text}`, `  DMARC: ${r.dmarc.text}`, r.fix && r.fix !== 'Nothing urgent' && `  Fix first: ${r.fix}`].filter(Boolean).join('\n')).join('\n\n') + `\n\nChecked on ${new Date().toISOString().slice(0, 10)} with ${page()}`;
-$('copy').addEventListener('click', () => navigator.clipboard.writeText(asText()).then(() => said('copy', 'Copied'), () => said('copy', 'The browser did not allow it')));
-$('link').addEventListener('click', () => navigator.clipboard.writeText(page() + '#' + results.map((r) => r.domain).join(',')).then(() => said('link', 'Copied'), () => said('link', 'The browser did not allow it')));
+const copy = async (id, text) => { try { await navigator.clipboard.writeText(text); said(id, 'Copied'); } catch { said(id, 'The browser did not allow it'); } };
+$('copy').addEventListener('click', () => copy('copy', asText()));
+$('link').addEventListener('click', () => copy('link', page() + '#' + results.map((r) => r.domain).join(',')));
 // A link with a list fills the box and waits: the lookups start only when the visitor asks for them.
-const shared = decodeURIComponent((location.hash || '').slice(1)).split(',').map(clean).filter(Boolean).slice(0, MAX);
+let hash = (location.hash || '').slice(1); try { hash = decodeURIComponent(hash); } catch { /* a cut link: use it as it is */ }
+const shared = hash.split(',').map(clean).filter(Boolean).slice(0, MAX);
 if (shared.length) $('d').value = shared.join('\n');
 </script>
 </body>
