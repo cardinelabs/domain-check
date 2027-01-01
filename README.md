@@ -12,4 +12,4 @@ We read the first 50,000 domains of the Tranco list the same way: [1,492 of the 
 
 The lookups go from your browser straight to Cloudflare's public DNS. Cardine Labs does not receive the domain names.
 
-Made by Cardine Labs. All rights reserved.
+Made by [Cardine Labs](https://cardinelabs.github.io/). All rights reserved.

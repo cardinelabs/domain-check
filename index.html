@@ -4,7 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bulk SPF and DMARC check for client domains</title>
-<meta name="description" content="Paste up to 50 domains and see where each SPF record breaks, which senders are cut off, and which DMARC records are missing or weak. Free, no sign-up, runs in your browser.">
+<meta name="description" content="Paste up to 50 domains. See where each SPF record breaks, which senders are cut off, and which DMARC records are missing or weak. Free, no sign-up.">
+<link rel="canonical" href="https://cardinelabs.github.io/domain-check/">
+<link rel="icon" href="https://cardinelabs.github.io/icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website"><meta property="og:url" content="https://cardinelabs.github.io/domain-check/"><meta property="og:site_name" content="Cardine Labs">
+<meta property="og:title" content="Which of your client domains have broken email records?"><meta property="og:description" content="Paste up to 50 domains. See where each SPF record breaks and which senders are cut off. Free, no sign-up.">
+<meta property="og:image" content="https://cardinelabs.github.io/domain-check/card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A free check of SPF and DMARC for up to 50 domains, in the browser.">
+<meta name="twitter:card" content="summary_large_image">
 <style>
 :root{--bg:#f7f8f6;--card:#fff;--ink:#17201b;--soft:#58645d;--line:#d9dfda;--accent:#0b6b4f;--bad:#a3261b;--warn:#845400;--ok:#0b6b4f}
 @media (prefers-color-scheme:dark){:root{--bg:#121714;--card:#1a211d;--ink:#e9efeb;--soft:#a3b0a8;--line:#303a34;--accent:#58c79f;--bad:#ff9487;--warn:#f0bd62;--ok:#58c79f}}
@@ -45,8 +51,8 @@ table{border-collapse:collapse;width:100%;min-width:720px;font-size:.94rem}th,td
 <h2 class="noprint">How many are broken?</h2>
 <p class="noprint">We read 50,000 popular domains the same way. <a href="broken-spf-records/">1,492 of the 36,580 with SPF have a record that stops before the end</a>. The most common cause is too many lookups.</p>
 <h2 class="noprint">Checking them again next week</h2>
-<p class="noprint">Records break when someone adds one more sender, changes a mail provider or moves the DNS. Our <a href="https://apify.com/cardine-labs/domain-email-dns-audit">Domain &amp; Email DNS Audit</a> runs the longer check on a schedule, DKIM, name servers, MTA-STS, domain expiry and TLS certificates included, and says what changed since the last one. It is a paid tool, made by us.</p>
-<p class="soft">Made by Cardine Labs.</p>
+<p class="noprint">Records break when someone adds one more sender, changes a mail provider or moves the DNS. Our <a href="https://apify.com/cardine-labs/domain-email-dns-audit">SPF, DKIM &amp; DMARC Checker</a> runs the longer check on a schedule, DKIM, name servers, MTA-STS, domain expiry and TLS certificates included, and says what changed since the last one. It is a paid tool, made by us.</p>
+<p class="soft">Made by <a href="https://cardinelabs.github.io/">Cardine Labs</a>.</p>
 </main>
 <script>
 const MAX = 50, $ = (id) => document.getElementById(id);
@@ -236,12 +242,23 @@ const ENDINGS = {
   biz: 'azbbcyetfjghidinkilsmvmwmyninrpkplprsstjtrttvnzm',
 };
 const secondLevel = (word , cc ) => { const l = Object.hasOwn(ENDINGS, word) ? ENDINGS[word] : ''; for (let i = 0; i < l.length; i += 2) if (l.slice(i, i + 2) === cc) return true; return false; };
+/** Endings of two words that one country has and the list above does not: people buy names under them, not the ending. */
+const LOCAL = new Set([
+  ...'abc adm adv agr am app arq art ato b bib bio blog bmd cim cng cnt coop cri des det dev ecn eco emp enf eng esp etc eti far flog fm fnd fot fst g12 geo ggf imb inf jor lel log mat med mus not ntr odo ong ppg pro psc psi qsl radio rec rep seg slg social srv taxi tec teo tmp trd tur tv vet vix vlog wiki xyz zlg'.split(' ').map((w) => `${w}.br`),
+  ...'geek gen kiwi maori school'.split(' ').map((w) => `${w}.nz`), ...'id asn'.split(' ').map((w) => `${w}.au`), ...'asso nom prd tm'.split(' ').map((w) => `${w}.fr`),
+  ...'waw warszawa krakow lodz wroclaw poznan gdansk gdynia katowice lublin szczecin bialystok bydgoszcz rzeszow olsztyn opole torun gmina auto sklep shop agro media travel turystyka miasta nieruchomosci tourism powiat priv rel sex sos targi tm'.split(' ').map((w) => `${w}.pl`),
+  ...'kiev kyiv lviv od odessa odesa kharkov kharkiv dnipro dp dn kh zp zt cn ck if in km ks lg mk pl pp rv sm te uz vn'.split(' ').map((w) => `${w}.ua`), ...'priv folkebibl fhs vgs museum idrett'.split(' ').map((w) => `${w}.no`), ...'firm gen ind'.split(' ').map((w) => `${w}.in`),
+]);
 /** Names nobody can simply buy: governments, schools, private networks. */
 const CLOSED = /(?:^|\.)(?:(?:gov|gob|gouv|govt|go|mil|edu|ac|sch|k12)\.[a-z]{2}|gov|mil|edu|int|arpa|local|localdomain|internal|intranet|lan|home|corp|private|test|example|invalid|onion)$/;
+/** Endings under a domain of somebody else, with a registry of their own. The registry of ".com" knows "uk.com" and nothing of "shop.uk.com". */
+const PRIVATE = new Set('br.com cn.com co.com de.com eu.com gb.com it.com jpn.com ru.com sa.com uk.com us.com za.com com.de gb.net hu.net in.net jp.net se.net uk.net eu.org'.split(' '));
+/** "uk.com" and "ac.uk": names under it belong to others, so what a registry says of it is not about them. */
+const isSharedEnding = (name ) => PRIVATE.has(name) || /^(?:gov|gob|gouv|govt|go|mil|edu|ac|sch|k12)\.[a-z]{2}$/.test(name);
 /** The part of a name that somebody could register, or null when nobody could (an IP address, an underscore, a closed ending). */
 function registrable(name ) {
-  const labels = name.split('.'), size = labels.length > 1 && secondLevel(labels[labels.length - 2], labels[labels.length - 1]) ? 3 : 2;
-  if (labels.length < size || CLOSED.test(name)) return null;
+  const labels = name.split('.'), size = labels.length > 1 && (secondLevel(labels[labels.length - 2], labels[labels.length - 1]) || LOCAL.has(labels.slice(-2).join('.'))) ? 3 : 2;
+  if (labels.length < size || CLOSED.test(name) || PRIVATE.has(labels.slice(-2).join('.'))) return null;
   const domain = labels.slice(-size).join('.');
   return domain.split('.').every((l) => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(l)) && /\.(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(domain) ? domain : null;
 }
